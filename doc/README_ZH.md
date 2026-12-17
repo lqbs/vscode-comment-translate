@@ -62,7 +62,8 @@
   - **注**：对网络有要求，部分用户需要代理。如遇网络问题，建议使用Bing
 - **Bing 翻译**: 内置，免费版。
 - **AliCloud 翻译**: 内置，需要配置accessKeyId & accessKeySecret
-  
+- **快捷指令翻译（macOS 英语→中文（简体/繁体））**: 内置，免费。通过 `Bob.Translate.v2` 快捷指令调用 macOS Apple 翻译（macOS 12.3.1+，仅支持英语 → 中文（简体/繁体））。注：由于仅支持英语 → 中文（简体/繁体），`mutualTranslate` 自动互译切换会被自动跳过。
+
 第三方提供的翻译服务可以在插件市场搜索`@tag:translateSource`找到。用户可以通过插件配置选择需要使用的翻译服务，或者自定义扩展翻译服务。 [更多链接](https://github.com/intellism/vscode-comment-translate/wiki/%E7%BF%BB%E8%AF%91%E6%9C%8D%E5%8A%A1)
 
 ## 常用配置
@@ -76,7 +77,25 @@
 * `commentTranslate.maxTranslationLength`: 最长翻译长度配置。规避过长字符翻译引起收费过多问题
 * `commentTranslate.browse.enabled`: 开启/关闭项目沉浸浏览翻译功能
 * `commentTranslate.markdown.scopeFallback`: 开启/关闭 Markdown fenced code 检测后的 TextMate scope 兜底匹配
+* `commentTranslate.markdownPreview.lazyEnabled`: 开启/关闭 Markdown 翻译预览按可视区域懒加载翻译（仅先翻译当前可见区域及缓冲行，滚动时按需翻译，大文件推荐开启）
+* `commentTranslate.markdownPreview.overscanLines`: Markdown 翻译预览可视区域上下额外缓冲行数（默认 `30`）
+* `commentTranslate.browse.overscanLines`: 文档浏览模式下可视区域上下额外懒加载翻译的缓冲行数（默认 `20`）
 * `commentTranslate.googleTranslate.mirror`: 解决国内服务不可访问问题。 [文档](https://hcfy.app/blog/2022/09/28/ggg#%E6%96%B9%E6%A1%88-c%E4%BD%BF%E7%94%A8%E9%95%9C%E5%83%8F%E5%9C%B0%E5%9D%80%E6%9C%80%E7%AE%80%E5%8D%95)
+* `commentTranslate.shortcutsTranslate.shortcutName`: 要运行的快捷指令名称（默认 `Bob.Translate.v2`）
+* `commentTranslate.shortcutsTranslate.runner`: 快捷指令运行方式，`auto` | `applescript` | `cli`（默认 `auto`）
+* `commentTranslate.shortcutsTranslate.timeout`: 超时时间，单位毫秒（默认 `30000`）
+* `commentTranslate.shortcutsTranslate.cooldown`: 两次调用之间的冷却时间，单位毫秒（默认 `0`）
+
+## 快捷指令翻译配置说明（macOS）
+
+将 `commentTranslate.source` 设置为 `"Shortcuts"`，即可通过 `Bob.Translate.v2` 快捷指令调用 macOS Apple 翻译（macOS 12.3.1+，免费，仅支持英语 → 中文（简体/繁体））。注：由于仅支持英语 → 中文（简体/繁体），`mutualTranslate` 自动互译切换会被自动跳过。
+
+**安装与故障排查**
+
+- 安装 [`Bob.Translate.v2`](https://www.icloud.com/shortcuts/f2379a6c531e494fa6480fb7100b8049) 快捷指令。请勿重命名或修改其操作。详见 [Bob Apple 翻译指南](https://bobtranslate.com/faq/use-apple-translate.html#%E5%AE%89%E8%A3%85%E5%BF%AB%E6%8D%B7%E6%8C%87%E4%BB%A4)。
+- 权限：将快捷指令的隐私设置为「始终允许」，并在「系统设置 > 隐私与安全性 > 自动化」中允许「VS Code」控制「Shortcuts Events」。
+- 代理提示：如出现「Operation not permitted」，请让 `sequoia.apple.com` 与 `seed-sequoia.siri.apple.com` 完全绕过代理。详见 [Apple 翻译报错说明](https://bobtranslate.com/faq/apple-translate-error.html)。
+- 持续限频 / 已在进行中：如反复提示「频率过快」或「语音翻译已在进行中」，请调大 `commentTranslate.shortcutsTranslate.cooldown`（如 1000-3000），或在活动监视器（Activity Monitor）中结束 `translationd` / 重启 macOS。
 
 ## 支持我们
 

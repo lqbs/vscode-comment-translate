@@ -1,15 +1,26 @@
-import { window } from "vscode";
+import { ConfigurationTarget, window } from "vscode";
 import { getConfiguration, selectTargetLanguage, selectTranslateSource } from "../configuration";
 import { outputChannel } from "../extension";
 import { commentDecorationManager } from "../languageFeature/decoration";
 import { translateExtensionProvider } from "../translate/manager";
 
+async function updateConfigValue<T>(key: string, value: T) {
+    const configuration = getConfiguration();
+    await configuration.update(key, value, ConfigurationTarget.Global);
+    const inspected = configuration.inspect<T>(key);
+    if (inspected?.workspaceValue !== undefined) {
+        await configuration.update(key, value, ConfigurationTarget.Workspace);
+    }
+    if (inspected?.workspaceFolderValue !== undefined) {
+        await configuration.update(key, value, ConfigurationTarget.WorkspaceFolder);
+    }
+}
+
 // 更改目标语言命令
 export async function changeTargetLanguage() {
     let target = await selectTargetLanguage();
     if (target) {
-        const configuration = getConfiguration();
-        await configuration.update('targetLanguage', target);
+        await updateConfigValue('targetLanguage', target);
     }
 }
 
@@ -18,8 +29,7 @@ export async function changeTranslateSource() {
     if (targetSource) {
         let success = await translateExtensionProvider.switchTranslate(targetSource);
         if (success) {
-            const configuration = getConfiguration();
-            await configuration.update('source', targetSource);
+            await updateConfigValue('source', targetSource);
             const msg = `Switch translate source to '${targetSource}'.`;
             outputChannel.appendLine(msg);
         } else {

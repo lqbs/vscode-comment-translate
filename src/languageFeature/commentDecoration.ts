@@ -3,6 +3,7 @@ import {
     window,
     Selection,
     DecorationOptions,
+    MarkdownString,
     TextEditorDecorationType,
     TextDocument,
 } from "vscode";
@@ -11,6 +12,18 @@ import { usePlaceholderCodeLensProvider } from "./codelen";
 import { ICommentBlock, ICommentToken, ITranslatedText } from "../interface";
 import { getTextLength } from "../util/string";
 import { cachedTranslate, translateManager } from "../translate/manager";
+import {
+    shouldUseWrappedAfterLayout,
+    splitTranslationChunks,
+    buildProportionalSpans,
+    WRAPPED_AFTER_PREFIX,
+} from "./decorationLayout";
+
+export interface CommentDecorationOptions {
+    autoTranslate?: boolean;
+    isVisible?: () => boolean;
+    onIncomplete?: () => void;
+}
 
 export class CommentDecoration {
     private _loading: boolean = true;
@@ -18,19 +31,37 @@ export class CommentDecoration {
     private _loadingDecoration: TextEditorDecorationType;
     private _translatedDecoration: TextEditorDecorationType | undefined;
     private _contentDecorations: DecorationOptions[] = [];
+    private _isVisible?: () => boolean;
+    private _onIncomplete?: () => void;
+    private _translated: boolean = false;
+    private _placeholderLines: number[] = [];
+    private _codeLensAppended = false;
+    private _codeLensTargetLines: number[] = [];
 
-    constructor(protected _block: ICommentBlock, private _currDocument: TextDocument, private _inplace: boolean = false) {
+    constructor(protected _block: ICommentBlock, private _currDocument: TextDocument, private _inplace: boolean = false, options: CommentDecorationOptions = {}) {
+        this._isVisible = options.isVisible;
+        this._onIncomplete = options.onIncomplete;
         this._loadingDecoration = window.createTextEditorDecorationType({
             after: {
                 contentIconPath: ctx.asAbsolutePath("resources/icons/loading.svg"),
             },
         });
         this.reflash();
-        this.translate();
+        if (options.autoTranslate !== false) {
+            this.translate();
+        }
     }
 
     get block() {
         return this._block;
+    }
+
+    get isDisposed(): boolean {
+        return this._desposed;
+    }
+
+    get isTranslated(): boolean {
+        return this._translated;
     }
 
     editing(): boolean {
@@ -114,29 +145,60 @@ export class CommentDecoration {
 
     // Translate commentblock text and set decorative content
     async translate() {
+        if (this._desposed) {
+            return;
+        }
+        if (this._isVisible && !this._isVisible()) {
+            this._onIncomplete?.();
+            return;
+        }
+
         let result: ITranslatedText | null = null;
         try {
             result = await this._compile();
         } catch (error) {
             console.error('[comment-translate] translate compile failed:', error);
+            this._loading = false;
+            this._contentDecorations = [];
+            this._codeLensTargetLines = [];
+            this.reflash();
+            this._onIncomplete?.();
+            return;
+        }
+
+        if (this._desposed) {
+            return;
+        }
+        if (this._isVisible && !this._isVisible()) {
+            this._onIncomplete?.();
+            return;
         }
 
         let { tokens, range } = this._block;
         this._loading = false;
 
         if (!result || !tokens || tokens.length === 0) {
+            this._contentDecorations = [];
+            this._codeLensTargetLines = [];
             this.reflash();
+            this._onIncomplete?.();
             return null;
         }
 
         let { targets, texts, combined, translatedText } = result;
 
+        this._contentDecorations = [];
+        this._codeLensTargetLines = [];
+        let hasTargetText = false;
         let targetIndex = 0;
         let tokensLength = tokens.length || 0;
         tokens.forEach((token, i) => {
             let { text, ignoreStart = 0, ignoreEnd = 0 } = token;
             const translateText = texts[i];
             let targetText = translateText.length > 0 ? targets[targetIndex++] : "";
+            if (targetText) {
+                hasTargetText = true;
+            }
             let offset = i === 0 ? range.start.character : 0;
             let originText = text.slice(ignoreStart, text.length - ignoreEnd);
 
@@ -144,15 +206,35 @@ export class CommentDecoration {
 
             // No need to display decoration when translation is wrong
             if (this._inplace && translatedText) {
-                this._contentDecorations.push({
-                    range: new Selection(
-                        range.start.line + combinedIndex,
-                        offset + ignoreStart,
-                        range.start.line + combinedIndex,
-                        offset + text.length - ignoreEnd
-                    ),
-                    renderOptions: this.genrateDecorationOptions(targetText),
-                });
+                const sourceLine = range.start.line + combinedIndex;
+                const startChar = offset + ignoreStart;
+                const endChar = offset + text.length - ignoreEnd;
+                if (targetText && getTextLength(targetText) > 90 && endChar > startChar) {
+                    const chunks = splitTranslationChunks(targetText);
+                    const spans = buildProportionalSpans(startChar, endChar, chunks.length);
+                    const hoverMessage = this._createHoverMessage(targetText);
+                    spans.forEach((span, spanIndex) => {
+                        const chunkText = spanIndex < spans.length - 1
+                            ? (chunks[spanIndex] ?? '')
+                            : chunks.slice(spanIndex).join('');
+                        this._contentDecorations.push({
+                            range: new Selection(sourceLine, span.start, sourceLine, span.end),
+                            renderOptions: this.genrateDecorationOptions(chunkText),
+                            hoverMessage,
+                        });
+                    });
+                } else {
+                    this._contentDecorations.push({
+                        range: new Selection(
+                            range.start.line + combinedIndex,
+                            offset + ignoreStart,
+                            range.start.line + combinedIndex,
+                            offset + text.length - ignoreEnd
+                        ),
+                        renderOptions: this.genrateDecorationOptions(targetText),
+                        hoverMessage: targetText ? this._createHoverMessage(targetText) : undefined,
+                    });
+                }
                 return;
             }
 
@@ -161,28 +243,69 @@ export class CommentDecoration {
             }
 
             if (targetText && targetText !== originText) {
-                // Read text here will be more than blocks and need to be read throughout the document
-                const showLine = Math.min(this._currDocument.lineCount - 1, range.start.line + combinedIndex + 1);
-                let showLineLen = getTextLength(this._currDocument!.lineAt(showLine).text);
-                let offsetText = this._currDocument!.lineAt(range.start.line + combinedIndex).text.substring(0, offset + ignoreStart);
+                const sourceLine = range.start.line + combinedIndex;
+                if (shouldUseWrappedAfterLayout(originText, targetText, sourceLine, this._currDocument.lineCount)) {
+                    const lineEndChar = this._currDocument.lineAt(Math.min(this._currDocument.lineCount - 1, sourceLine)).text.length;
+                    const chunks = splitTranslationChunks(targetText);
+                    const hoverMessage = this._createHoverMessage(targetText);
+                    chunks.forEach((chunk, idx) => {
+                        const contentText = idx === 0 ? `${WRAPPED_AFTER_PREFIX}${chunk}` : chunk;
+                        this._contentDecorations.push({
+                            range: new Selection(sourceLine, lineEndChar, sourceLine, lineEndChar),
+                            renderOptions: this.generateWrappedAfterDecorationOptions(contentText),
+                            hoverMessage,
+                        });
+                    });
+                } else {
+                    // Read text here will be more than blocks and need to be read throughout the document
+                    const showLine = Math.min(this._currDocument.lineCount - 1, range.start.line + combinedIndex + 1);
+                    let showLineLen = getTextLength(this._currDocument!.lineAt(showLine).text);
+                    let offsetText = this._currDocument!.lineAt(range.start.line + combinedIndex).text.substring(0, offset + ignoreStart);
 
-                let gap = getTextLength(offsetText) - showLineLen;
-                if (gap > 0) {
-                    targetText = targetText.padStart(targetText.length + gap, '\u00a0');
+                    let gap = getTextLength(offsetText) - showLineLen;
+                    if (gap > 0) {
+                        targetText = targetText.padStart(targetText.length + gap, '\u00a0');
+                    }
+                    this._contentDecorations.push({
+                        range: new Selection(
+                            range.start.line + combinedIndex + 1,
+                            offset + ignoreStart,
+                            range.start.line + combinedIndex + 1,
+                            offset + text.length - ignoreEnd
+                        ),
+                        renderOptions: this.genrateDecorationOptions(targetText),
+                        hoverMessage: this._createHoverMessage(targetText),
+                    });
+                    this._codeLensTargetLines.push(showLine);
                 }
-                this._contentDecorations.push({
-                    range: new Selection(
-                        range.start.line + combinedIndex + 1,
-                        offset + ignoreStart,
-                        range.start.line + combinedIndex + 1,
-                        offset + text.length - ignoreEnd
-                    ),
-                    renderOptions: this.genrateDecorationOptions(targetText),
-                });
             }
         });
 
+        if (!translatedText || !hasTargetText || this._contentDecorations.length === 0) {
+            this._loading = false;
+            this.reflash();
+            this._onIncomplete?.();
+            return;
+        }
+
+        this._translated = true;
         this.reflash();
+    }
+
+    private _createHoverMessage(text: string): MarkdownString {
+        const md = new MarkdownString();
+        md.appendText(text);
+        md.isTrusted = false;
+        return md;
+    }
+
+    generateWrappedAfterDecorationOptions(text: string) {
+        return {
+            after: {
+                color: 'var(--vscode-editorCodeLens-foreground)',
+                contentText: text,
+            },
+        };
     }
 
     // Generate the text decoration styles
@@ -256,9 +379,16 @@ export class CommentDecoration {
         }
 
         if (!this._inplace) {
-            let { append } = usePlaceholderCodeLensProvider();
-            let lines = this._contentDecorations.map((decoration) => decoration.range.start.line);
-            append(this._currDocument, lines);
+            const lines = this._codeLensTargetLines;
+            const newLines = [...new Set(lines)].filter((line) => !this._placeholderLines.includes(line));
+            if (!this._codeLensAppended || newLines.length > 0) {
+                if (newLines.length > 0) {
+                    let { append } = usePlaceholderCodeLensProvider();
+                    append(this._currDocument, newLines);
+                    this._placeholderLines = [...this._placeholderLines, ...newLines];
+                }
+                this._codeLensAppended = true;
+            }
         }
         targetEditors.forEach((editor) => {
             editor.setDecorations(translatedDecoration, this._contentDecorations);
@@ -269,12 +399,17 @@ export class CommentDecoration {
         this._desposed = true;
         this._loadingDecoration.dispose();
         this._translatedDecoration?.dispose();
+        if (this._placeholderLines.length > 0) {
+            usePlaceholderCodeLensProvider().remove(this._currDocument, this._placeholderLines);
+        }
+        this._placeholderLines = [];
+        this._codeLensAppended = false;
     }
 }
 
 export class MarkdownDecoration extends CommentDecoration {
-    constructor(block: ICommentBlock, currDocument: TextDocument, inplace: boolean = false) {
-        super(block, currDocument, inplace);
+    constructor(block: ICommentBlock, currDocument: TextDocument, inplace: boolean = false, options: CommentDecorationOptions = {}) {
+        super(block, currDocument, inplace, options);
     }
 
     private _getMarkdownPrefixLen(line: string): number {

@@ -9,6 +9,7 @@
 | ----------- | ----------| ----------------- | ----------------- |
 | Google Translate | 无限免费 |  - | 内置服务, 部分地区有网络问题,局域网使用过多容易IP限流 |
 | Bing Translate | 无限免费 |  - | 内置服务 |
+| 快捷指令翻译 (Shortcuts Translate) | 无限免费 (macOS 12.3.1+) |  - | 内置服务，仅支持英语 → 中文（简体/繁体）。注：由于仅支持英语 → 中文（简体/繁体），`mutualTranslate` 自动互译切换会被自动跳过。需先安装 [`Bob.Translate.v2` 快捷指令](https://www.icloud.com/shortcuts/f2379a6c531e494fa6480fb7100b8049)，请勿重命名或修改其操作。[Bob Apple 翻译指南](https://bobtranslate.com/faq/use-apple-translate.html#%E5%AE%89%E8%A3%85%E5%BF%AB%E6%8D%B7%E6%8C%87%E4%BB%A4) [Apple 翻译报错排查](https://bobtranslate.com/faq/apple-translate-error.html) |
 | 腾讯交互翻译 | 无限免费 |  - | 推荐使用，效果和响应都不错。[TranSmart插件](https://marketplace.visualstudio.com/items?itemName=naomi233.comment-translate-transmart) |
 | 阿里翻译 | 每月100万字符 |  50元/100万字符	 | 已内置。[点此申请秘钥](https://bobtranslate.com/service/translate/ali.html) |
 | DeepL | 每月50万字符 |  每月4.99欧元基础费用 + 20欧元/100万字符	 | [DeepL插件](https://marketplace.visualstudio.com/items?itemName=intellsmi.deepl-translate)、[点此申请秘钥](https://bobtranslate.com/service/translate/deepl.html) |

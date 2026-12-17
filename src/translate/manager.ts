@@ -7,6 +7,7 @@ import { BingTranslate } from "./BingTranslate";
 import { detectLanguage } from "../lang";
 import { CopilotTranslate } from "./CopilotTranslate";
 import { TranSmartTranslate } from "./TranSmartTranslate";
+import { ShortcutsTranslate, resetShortcutsNotifications } from "./ShortcutsTranslate";
 
 
 export let translateManager: TranslateManager;
@@ -34,9 +35,10 @@ function trimSessionCache() {
 
 function buildTranslateCacheKey(text: string, opts?: ITranslateOptions) {
     const sourceProvider = getConfig<string>('source', '');
+    const sourceKey = sourceProvider === 'Shortcuts' ? `${sourceProvider}:${getConfig<string>('shortcutsTranslate.shortcutName', 'Bob.Translate.v2')}` : sourceProvider;
     const from = opts?.from || translateManager.opts.from || 'auto';
     const to = opts?.to || translateManager.opts.to || 'en';
-    return `${sourceProvider}|${from}|${to}|${text}`;
+    return `${sourceKey}|${from}|${to}|${text}`;
 }
 
 export async function cachedTranslate(text: string, opts?: ITranslateOptions): Promise<string> {
@@ -51,8 +53,10 @@ export async function cachedTranslate(text: string, opts?: ITranslateOptions): P
 
     const task = translateManager.translate(text, opts)
         .then((result) => {
-            sessionTranslateCache.set(key, result);
-            trimSessionCache();
+            if (result) {
+                sessionTranslateCache.set(key, result);
+                trimSessionCache();
+            }
             return result;
         })
         .finally(() => {
@@ -63,10 +67,21 @@ export async function cachedTranslate(text: string, opts?: ITranslateOptions): P
     return task;
 }
 
+function resolveEffectiveTargetLanguage(source?: string): string {
+    const configured = getConfig<string>('targetLanguage', '');
+    if (configured) {
+        return configured;
+    }
+    const activeSource = source ?? getConfig<string>('source', '');
+    if (activeSource === 'Shortcuts') {
+        return 'zh-CN';
+    }
+    return getUserLanguage();
+}
+
 export function initTranslate(context: ExtensionContext) {
 
-    let userLanguage = getUserLanguage();
-    const targetLanguage = getConfig('targetLanguage', userLanguage);
+    const targetLanguage = resolveEffectiveTargetLanguage();
     const sourceLanguage = getConfig('sourceLanguage', 'auto');
     // 最多单次可以翻译10000字符。 内部会分拆请求翻译服务。
     translateManager = new TranslateManager(context.workspaceState, getConfig<number>('maxTranslationLength', 10000), { from: sourceLanguage, to: targetLanguage });
@@ -74,7 +89,7 @@ export function initTranslate(context: ExtensionContext) {
         translateManager.maxLen = maxLen;
     });
     onConfigChange('targetLanguage', (targetLanguage: string) => {
-        translateManager.opts.to = targetLanguage;
+        translateManager.opts.to = targetLanguage || resolveEffectiveTargetLanguage();
         sessionTranslateCache.clear();
         // Note: pendingTranslateTasks are NOT cleared intentionally.
         // In-flight tasks use keys that include the old language code, so they cannot
@@ -86,9 +101,18 @@ export function initTranslate(context: ExtensionContext) {
         sessionTranslateCache.clear();
         // See note above regarding pendingTranslateTasks.
     });
-    onConfigChange('source', () => {
+    onConfigChange('source', (newSource: string) => {
+        translateManager.opts.to = resolveEffectiveTargetLanguage(newSource);
+        if (newSource && translateExtensionProvider) {
+            void translateExtensionProvider.switchTranslate(newSource);
+        }
+        resetShortcutsNotifications();
         sessionTranslateCache.clear();
         // See note above regarding pendingTranslateTasks.
+    });
+    onConfigChange('shortcutsTranslate.shortcutName', () => {
+        resetShortcutsNotifications();
+        sessionTranslateCache.clear();
     });
 
     const buildInTranslate: ITranslateConfig[] = [{
@@ -110,6 +134,11 @@ export function initTranslate(context: ExtensionContext) {
         title: 'Tencent TranSmart translate',
         ctor: TranSmartTranslate,
         translate: 'TranSmart'
+    },
+    {
+        title: 'Shortcuts translate (macOS EN→ZH)',
+        ctor: ShortcutsTranslate,
+        translate: 'Shortcuts'
     }];
     translateExtensionProvider = new TranslateExtensionProvider(translateManager, buildInTranslate);
     translateExtensionProvider.init(getConfig<string>('source', ''));
@@ -132,7 +161,8 @@ export async function autoMutualTranslate(text: string, opts?: ITranslateOptions
     let sourceLanguage = opts?.from || translateManager.opts.from || 'en';
 
     const isMutualTranslateEnabled = getConfig<boolean>('mutualTranslate', false);
-    if (isMutualTranslateEnabled) {
+    const isShortcutsSource = getConfig<string>('source', '') === 'Shortcuts';
+    if (isMutualTranslateEnabled && !isShortcutsSource) {
         let detectedLanguage = await detectLanguage(text);
         if (targetLanguage.indexOf(detectedLanguage) === 0) {
             targetLanguage = sourceLanguage;
@@ -141,7 +171,8 @@ export async function autoMutualTranslate(text: string, opts?: ITranslateOptions
         }
     }
 
-    return cachedTranslate(text, { from: opts?.from, to: targetLanguage });
+    const effectiveTargetLanguage = isShortcutsSource && targetLanguage === 'auto' ? undefined : targetLanguage;
+    return cachedTranslate(text, { from: opts?.from, to: effectiveTargetLanguage });
 }
 
 

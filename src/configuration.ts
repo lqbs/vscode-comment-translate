@@ -100,7 +100,8 @@ export async function showTargetLanguageStatusBarItem(userLanguage: string) {
 
 
     let setLanguageText = async () => {
-        let currentLanguage = getConfig<string>('targetLanguage', userLanguage);
+        const fallbackLanguage = getConfig<string>('source', '') === 'Shortcuts' ? 'zh-CN' : userLanguage;
+        let currentLanguage = getConfig<string>('targetLanguage', fallbackLanguage);
         let current = languages.get(currentLanguage);
         if (current) {
             targetBar.text = current;

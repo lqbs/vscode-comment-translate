@@ -20,6 +20,7 @@ class ConciseDecorationManager {
     private decorationType: TextEditorDecorationType | undefined;
     private canLanguages: string[] = [];
     private translationCache: Map<string, { translatedText: string, result: any }> = new Map();
+    private _updateSeq = 0;
 
     private constructor() {
     }
@@ -50,6 +51,7 @@ class ConciseDecorationManager {
     }
 
     private async update() {
+        const seq = ++this._updateSeq;
         const concise = getConfig<boolean>("hover.concise");
         const editor = window.activeTextEditor;
 
@@ -60,47 +62,75 @@ class ConciseDecorationManager {
 
         const blocks = await this.getVisibleComments(editor);
 
+        if (seq !== this._updateSeq) {
+            return;
+        }
+
+        const source = getConfig<string>('source', '') || '';
+        const targetLanguage = getConfig<string>('targetLanguage', '') || '';
+
         const decorationTasks = blocks.map(async block => {
-            // Target the first 2 characters of the block for the underline
-            const start = block.range.start;
-            const end = block.range.start.translate(0, 2);
-            const decorationRange = new Range(start, end);
+            try {
+                // Target the first 2 characters of the block for the underline
+                const start = block.range.start;
+                const end = block.range.start.translate(0, 2);
+                const decorationRange = new Range(start, end);
 
-            const uri = editor.document.uri.toString();
-            const cacheKey = `${uri}-${block.range.start.line}-${block.range.start.character}-${block.comment}`;
+                const uri = editor.document.uri.toString();
+                const cacheKey = `${uri}-${block.range.start.line}-${block.range.start.character}-${block.comment}-${source}-${targetLanguage}`;
 
-            let hoverContent: { md: any, header: any };
+                let hoverContent: { md: any, header: any };
 
-            if (this.translationCache.has(cacheKey)) {
-                const cached = this.translationCache.get(cacheKey)!;
-                hoverContent = createHoverMarkdownString(
-                    cached.translatedText,
-                    cached.result.humanizeText,
-                    uri,
-                    block.range,
-                    editor.document,
-                    cached.result.translateLink
-                );
-            } else {
-                const result = await compileBlock(block, editor.document.languageId);
-                this.translationCache.set(cacheKey, { translatedText: result.translatedText, result });
-                hoverContent = createHoverMarkdownString(
-                    result.translatedText,
-                    result.humanizeText,
-                    uri,
-                    block.range,
-                    editor.document,
-                    result.translateLink
-                );
+                if (this.translationCache.has(cacheKey)) {
+                    const cached = this.translationCache.get(cacheKey)!;
+                    hoverContent = createHoverMarkdownString(
+                        cached.translatedText,
+                        cached.result.humanizeText,
+                        uri,
+                        block.range,
+                        editor.document,
+                        cached.result.translateLink
+                    );
+                } else {
+                    if (seq !== this._updateSeq) {
+                        return null;
+                    }
+                    const result = await compileBlock(block, editor.document.languageId);
+                    this.translationCache.set(cacheKey, { translatedText: result.translatedText, result });
+                    while (this.translationCache.size > 500) {
+                        const oldestKey = this.translationCache.keys().next().value;
+                        if (oldestKey === undefined) {
+                            break;
+                        }
+                        this.translationCache.delete(oldestKey);
+                    }
+                    hoverContent = createHoverMarkdownString(
+                        result.translatedText,
+                        result.humanizeText,
+                        uri,
+                        block.range,
+                        editor.document,
+                        result.translateLink
+                    );
+                }
+
+                return {
+                    range: decorationRange,
+                    hoverMessage: [hoverContent.header, hoverContent.md]
+                } as DecorationOptions;
+            } catch {
+                return null;
             }
-
-            return {
-                range: decorationRange,
-                hoverMessage: [hoverContent.header, hoverContent.md]
-            } as DecorationOptions;
         });
 
-        const decorations = await Promise.all(decorationTasks);
+        const settled = await Promise.allSettled(decorationTasks);
+        const decorations = settled.flatMap((result) =>
+            result.status === 'fulfilled' && result.value !== null ? [result.value] : []
+        );
+
+        if (seq !== this._updateSeq) {
+            return;
+        }
 
         if (this.decorationType) {
             editor.setDecorations(this.decorationType, decorations);

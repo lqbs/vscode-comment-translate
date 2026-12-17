@@ -21,6 +21,12 @@ import {
     isMarkdownCodeScope,
 } from "./blockParser";
 import { CommentDecoration, MarkdownDecoration } from "./commentDecoration";
+import {
+    LineRange,
+    ViewportTranslationQueue,
+    normalizeLineRanges,
+    rangeIntersectsLineRanges,
+} from "./viewportQueue";
 
 class CommentDecorationManager {
     private static readonly HIDDEN_DOC_CACHE_LIMIT = 2;
@@ -43,6 +49,10 @@ class CommentDecorationManager {
     private lastSelection: Selection | undefined;
     private markdownScopeFallbackDisabled = false;
     private documentAccessAt = new Map<string, number>();
+    private _translationQueue = new ViewportTranslationQueue({
+        getMaxConcurrency: () => getConfig<string>('source', '') === 'Shortcuts' ? 1 : 3,
+        getAnchorLine: () => this._getActiveViewportAnchorLine(),
+    });
 
     private constructor() {
         this.inplace = getConfig<string>('browse.mode', 'contrast') === 'inplace';
@@ -78,6 +88,46 @@ class CommentDecorationManager {
             uris.add(editor.document.uri.toString());
         });
         return uris;
+    }
+
+    private _getBrowseOverscanLines(): number {
+        const raw = getConfig<number>('browse.overscanLines', 20);
+        const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 20;
+        return Math.min(200, Math.max(0, value));
+    }
+
+    private _getActiveViewportAnchorLine(): number {
+        const range = window.activeTextEditor?.visibleRanges[0];
+        if (!range) {
+            return 0;
+        }
+        return Math.floor((range.start.line + range.end.line) / 2);
+    }
+
+    private _getVisibleTranslateRanges(uri: string, overscanLines: number): LineRange[] {
+        const ranges: LineRange[] = [];
+        let maxLine = 0;
+        window.visibleTextEditors.forEach((editor) => {
+            if (editor.document.uri.toString() !== uri) {
+                return;
+            }
+            maxLine = Math.max(maxLine, editor.document.lineCount - 1);
+            editor.visibleRanges.forEach((visibleRange) => {
+                ranges.push({
+                    startLine: visibleRange.start.line,
+                    endLine: visibleRange.end.line,
+                });
+            });
+        });
+        if (ranges.length === 0) {
+            return [];
+        }
+        return normalizeLineRanges(ranges, overscanLines, maxLine);
+    }
+
+    private _isBlockInTranslateWindow(uri: string, range: Range): boolean {
+        const translateRanges = this._getVisibleTranslateRanges(uri, this._getBrowseOverscanLines());
+        return rangeIntersectsLineRanges(range.start.line, range.end.line, translateRanges);
     }
 
     private disposeBlocksByUri(uriStr: string) {
@@ -136,6 +186,7 @@ class CommentDecorationManager {
     public showBrowseCommentTranslate(languages: string[]) {
         this.canLanguages = languages.filter((v) => this.BlackLanguage.indexOf(v) < 0);
         window.onDidChangeTextEditorVisibleRanges(() => {
+            this._translationQueue.prune();
             this.scheduleBrowseRefresh('scroll', true);
         }, null, this.disposables);
         window.onDidChangeTextEditorSelection(debounce(this.updateCommentDecoration.bind(this)), null, this.disposables);
@@ -167,6 +218,7 @@ class CommentDecorationManager {
                 this.tempSet.delete(uriStr);
             }
             this.disposeBlocksByUri(uriStr);
+            this._translationQueue.prune();
             this.documentAccessAt.delete(uriStr);
         });
 
@@ -179,6 +231,10 @@ class CommentDecorationManager {
             this.browseEnable = value;
             this.tempSet.clear();
             this.resetCommentDecoration();
+        }, null, this.disposables);
+
+        onConfigChange('browse.overscanLines', () => {
+            this.scheduleBrowseRefresh('scroll', true);
         }, null, this.disposables);
 
         workspace.onDidChangeTextDocument(
@@ -244,13 +300,15 @@ class CommentDecorationManager {
         this.touchDocument(currentUriStr);
 
         const renderSeq = ++this.browseRequestSeq;
+        const overscanLines = this._getBrowseOverscanLines();
 
         let blocks: ICommentBlock[] | null = null;
 
         try {
             const visibleRange = editor.visibleRanges[0];
+            const translateRanges = this._getVisibleTranslateRanges(currentUriStr, overscanLines);
             if (this.currDocument.languageId === 'markdown') {
-                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange);
+                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange, Math.max(120, overscanLines));
                 const occupiedLineSet = new Set<number>();
                 const fenceScan = scanMarkdownFenceLines(this.currDocument, parseRange);
                 fenceScan.occupiedLines.forEach((line) => occupiedLineSet.add(line));
@@ -287,69 +345,127 @@ class CommentDecorationManager {
                     fenceScan.inFenceAtRangeStart
                 );
 
-                blocks = blocks.filter((block) => !!block.range.intersection(visibleRange));
+                blocks = blocks.filter((block) => rangeIntersectsLineRanges(block.range.start.line, block.range.end.line, translateRanges));
             } else if (this.currDocument.languageId === 'restructuredtext' || this.currDocument.languageId === 'rst') {
-                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange);
+                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange, Math.max(120, overscanLines));
                 blocks = getParagraphTextBlocks(this.currDocument, parseRange, {
                     isBoundary: isRstStructureBoundary
-                }).filter((block) => !!block.range.intersection(visibleRange));
+                }).filter((block) => rangeIntersectsLineRanges(block.range.start.line, block.range.end.line, translateRanges));
             } else if (this.currDocument.languageId === 'plaintext' || this.currDocument.languageId === 'text') {
-                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange);
+                const parseRange = getExpandedVisibleRange(this.currDocument, visibleRange, Math.max(120, overscanLines));
                 blocks = getParagraphTextBlocks(this.currDocument, parseRange)
-                    .filter((block) => !!block.range.intersection(visibleRange));
+                    .filter((block) => rangeIntersectsLineRanges(block.range.start.line, block.range.end.line, translateRanges));
             } else {
                 let comment = await createComment();
+                const expandedRange = getExpandedVisibleRange(this.currDocument, visibleRange, overscanLines);
                 blocks = await comment.getAllComment(
                     this.currDocument,
                     "comment",
-                    visibleRange
+                    expandedRange
                 );
             }
         } catch (error) {
             console.error(error);
         }
-        if (!blocks || blocks.length === 0) return;
-
-        let newBlockMaps: Map<string, { comment: string, commentDecoration: CommentDecoration }> = new Map();
-        blocks.forEach((block) => {
-            let { start, end } = block.range;
-            let uriStr = this.currDocument!.uri.toString() || '';
-            let key = `${uriStr}~${start.line}:${start.character}-${end.line}:${end.character}`;
-            if (this.blockMaps.has(key)) {
-                let value = this.blockMaps.get(key)!;
-                if (value.comment === block.comment) {
-                    newBlockMaps.set(key, value);
-                    return;
-                }
-                value.commentDecoration.dispose();
-                this.blockMaps.delete(key);
-            }
-            let commentDecoration: CommentDecoration;
-
-            if (this.currDocument!.languageId === 'markdown' && (!block.tokens || block.tokens.length === 0)) {
-                commentDecoration = new MarkdownDecoration(block, this.currDocument!, this.inplace);
-            } else {
-                commentDecoration = new CommentDecoration(block, this.currDocument!, this.inplace);
-            }
-
-            newBlockMaps.set(key, { comment: block.comment, commentDecoration });
-            return commentDecoration;
-        });
+        if (!blocks) return;
 
         if (renderSeq !== this.browseRequestSeq || this.currDocument !== editor.document) {
-            newBlockMaps.forEach((value) => {
-                value.commentDecoration.dispose();
-            });
             this.updateAvgRenderCost(Date.now() - startAt);
             return;
         }
 
+        const latestTranslateRanges = this._getVisibleTranslateRanges(currentUriStr, overscanLines);
+        blocks = blocks.filter((block) => rangeIntersectsLineRanges(block.range.start.line, block.range.end.line, latestTranslateRanges));
+
+        let newBlockMaps: Map<string, { comment: string, commentDecoration: CommentDecoration }> = new Map();
+        for (const block of blocks) {
+            let { start, end } = block.range;
+            let uriStr = this.currDocument!.uri.toString() || '';
+            let key = `${uriStr}~${start.line}:${start.character}-${end.line}:${end.character}`;
+            if (newBlockMaps.has(key)) {
+                continue;
+            }
+            if (this.blockMaps.has(key)) {
+                let value = this.blockMaps.get(key)!;
+                if (value.comment === block.comment) {
+                    if (!value.commentDecoration.isDisposed) {
+                        newBlockMaps.set(key, value);
+                        continue;
+                    }
+                    this.blockMaps.delete(key);
+                } else {
+                    if (!value.commentDecoration.isDisposed) {
+                        value.commentDecoration.dispose();
+                    }
+                    this.blockMaps.delete(key);
+                }
+            }
+            let commentDecoration!: CommentDecoration;
+
+            if (this.currDocument!.languageId === 'markdown' && (!block.tokens || block.tokens.length === 0)) {
+                commentDecoration = new MarkdownDecoration(block, this.currDocument!, this.inplace, {
+                    autoTranslate: false,
+                    isVisible: () => this._isBlockInTranslateWindow(currentUriStr, block.range),
+                    onIncomplete: () => {
+                        if (!commentDecoration.isDisposed && !commentDecoration.isTranslated) {
+                            commentDecoration.dispose();
+                        }
+                        if (this.blockMaps.get(key)?.commentDecoration === commentDecoration) {
+                            this.blockMaps.delete(key);
+                        }
+                        if (newBlockMaps.get(key)?.commentDecoration === commentDecoration) {
+                            newBlockMaps.delete(key);
+                        }
+                    },
+                });
+            } else {
+                commentDecoration = new CommentDecoration(block, this.currDocument!, this.inplace, {
+                    autoTranslate: false,
+                    isVisible: () => this._isBlockInTranslateWindow(currentUriStr, block.range),
+                    onIncomplete: () => {
+                        if (!commentDecoration.isDisposed && !commentDecoration.isTranslated) {
+                            commentDecoration.dispose();
+                        }
+                        if (this.blockMaps.get(key)?.commentDecoration === commentDecoration) {
+                            this.blockMaps.delete(key);
+                        }
+                        if (newBlockMaps.get(key)?.commentDecoration === commentDecoration) {
+                            newBlockMaps.delete(key);
+                        }
+                    },
+                });
+            }
+
+            newBlockMaps.set(key, { comment: block.comment, commentDecoration });
+
+            this._translationQueue.enqueue({
+                id: key,
+                line: Math.floor((block.range.start.line + block.range.end.line) / 2),
+                shouldRun: () => !commentDecoration.isDisposed && this._isBlockInTranslateWindow(currentUriStr, block.range),
+                run: async () => {
+                    await commentDecoration.translate();
+                },
+                onSkip: () => {
+                    if (!commentDecoration.isDisposed && !commentDecoration.isTranslated) {
+                        commentDecoration.dispose();
+                        const existing = this.blockMaps.get(key);
+                        if (existing?.commentDecoration === commentDecoration) {
+                            this.blockMaps.delete(key);
+                        }
+                        if (newBlockMaps.get(key)?.commentDecoration === commentDecoration) {
+                            newBlockMaps.delete(key);
+                        }
+                    }
+                },
+            });
+        }
+
         if (maintain && editor.visibleRanges.length > 0) {
             const primaryVisibleRange = editor.visibleRanges[0];
-            const bufferLines = 200;
+            const retainLines = Math.max(overscanLines * 3, 100);
             const document = editor.document;
-            const startLine = Math.max(0, primaryVisibleRange.start.line - bufferLines);
-            const endLine = Math.min(document.lineCount - 1, primaryVisibleRange.end.line + bufferLines);
+            const startLine = Math.max(0, primaryVisibleRange.start.line - retainLines);
+            const endLine = Math.min(document.lineCount - 1, primaryVisibleRange.end.line + retainLines);
             const endChar = document.lineAt(endLine).range.end.character;
             const extendedVisibleRange = new Range(startLine, 0, endLine, endChar);
 
@@ -424,6 +540,7 @@ class CommentDecorationManager {
             clearTimeout(this.browseTimer);
             this.browseTimer = undefined;
         }
+        this._translationQueue.clear();
         this.blockMaps.forEach((value) => {
             value.commentDecoration.dispose();
         });

@@ -62,6 +62,7 @@ The extension supports the following translation services:
   - **Note**: Requires a network connection, some users may need a proxy. If encountering network issues, it is recommended to use Bing.
 - **Bing Translate**: Built-in, free version.
 - **AliCloud Translate**: Built-in, requires configuration of accessKeyId & accessKeySecret.
+- **Shortcuts Translate (macOS, EN → ZH)**: Built-in, free. Uses macOS Apple Translate via the `Bob.Translate.v2` Shortcuts workflow (macOS 12.3.1+, English → Chinese (Simplified & Traditional) only). Note: `mutualTranslate` auto-swap is automatically skipped for Shortcuts, since it is EN → ZH only (English → Chinese (Simplified & Traditional)).
 
 Third-party translation services can be found by searching for `@tag:translateSource` in the plugin market. Users can choose the desired translation service through the plugin configuration or expand it by customizing the translation service. [More Links](https://github.com/intellism/vscode-comment-translate/wiki/Translation-Service)
 
@@ -76,7 +77,25 @@ Third-party translation services can be found by searching for `@tag:translateSo
 * `commentTranslate.maxTranslationLength`: Maximum translation length configuration to avoid excessive charges for long character translations
 * `commentTranslate.browse.enabled`: Enable/disable project immersive browsing translation function
 * `commentTranslate.markdown.scopeFallback`: Enable/disable TextMate scope fallback after Markdown fenced-code detection
+* `commentTranslate.markdownPreview.lazyEnabled`: Enable viewport lazy loading in Markdown Translated Preview — only the visible area (plus overscan) is translated first, additional sections on scroll (recommended for large files)
+* `commentTranslate.markdownPreview.overscanLines`: Extra buffer lines above/below the visible viewport (default `30`)
+* `commentTranslate.browse.overscanLines`: Extra buffer lines above/below the visible editor viewport for Browse Mode lazy translation (default `20`)
 * `commentTranslate.googleTranslate.mirror`: Resolves the issue of domestic services being inaccessible. [Documentation](https://hcfy.app/blog/2022/09/28/ggg#%E6%96%B9%E6%A1%88-c%E4%BD%BF%E7%94%A8%E9%95%9C%E5%83%8F%E5%9C%B0%E5%9D%80%E6%9C%80%E7%AE%80%E5%8D%95)
+* `commentTranslate.shortcutsTranslate.shortcutName`: Name of the Shortcuts workflow to run (default `Bob.Translate.v2`)
+* `commentTranslate.shortcutsTranslate.runner`: How to run the shortcut, `auto` | `applescript` | `cli` (default `auto`)
+* `commentTranslate.shortcutsTranslate.timeout`: Timeout in milliseconds (default `30000`)
+* `commentTranslate.shortcutsTranslate.cooldown`: Cooldown in milliseconds between calls (default `0`)
+
+## Shortcuts Translate Setup (macOS)
+
+Set `commentTranslate.source` to `"Shortcuts"` to use macOS Apple Translate via the `Bob.Translate.v2` Shortcuts workflow (macOS 12.3.1+, free, English → Chinese (Simplified & Traditional) only). Note: `mutualTranslate` auto-swap is automatically skipped for Shortcuts, since it is EN → ZH only (English → Chinese (Simplified & Traditional)).
+
+**Setup & troubleshooting**
+
+- Install the [`Bob.Translate.v2`](https://www.icloud.com/shortcuts/f2379a6c531e494fa6480fb7100b8049) shortcut. Do NOT rename or modify its actions. See the [Bob Apple Translate guide](https://bobtranslate.com/faq/use-apple-translate.html#%E5%AE%89%E8%A3%85%E5%BF%AB%E6%8D%B7%E6%8C%87%E4%BB%A4) for details.
+- Permissions: set the shortcut's Privacy to "Always Allow", and allow VS Code → Shortcuts Events in System Settings → Privacy & Security → Automation.
+- Proxy note: if "Operation not permitted" occurs, bypass the proxy completely for `sequoia.apple.com` and `seed-sequoia.siri.apple.com`. See [Apple Translate errors](https://bobtranslate.com/faq/apple-translate-error.html).
+- Persistent rate-limit / already-in-progress errors: if macOS repeatedly reports rate-limit errors (「频率过快」) or "already in progress" errors (「语音翻译已在进行中」), increase `commentTranslate.shortcutsTranslate.cooldown` (e.g. 1000-3000), or kill `translationd` in Activity Monitor / restart macOS.
 
 ## Support Us
 

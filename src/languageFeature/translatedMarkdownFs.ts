@@ -34,6 +34,11 @@ export class TranslatedMarkdownFileSystemProvider implements vscode.FileSystemPr
     private contentProvider: TranslatedContentProvider | undefined;
     private fireChangeCallback: FireChangeCallback | undefined;
 
+    /** Pending delayed refresh timers per URI key (coalesced; cancelled in `dispose()`) */
+    private pendingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    private disposed = false;
+
     /**
      * Set the callback that provides translated content for markdown documents.
      */
@@ -49,6 +54,13 @@ export class TranslatedMarkdownFileSystemProvider implements vscode.FileSystemPr
     setFireChangeCallback(callback: FireChangeCallback): void {
         this.fireChangeCallback = callback;
     }
+
+    // NOTE (C1): there is intentionally no `fireChange` method here.
+    // Firing `onDidChangeFile` from the content provider caused VS Code to
+    // re-read via `readFile`, which scheduled another delayed fire, which
+    // re-read again — a closed 300ms refresh loop. All live updates go
+    // exclusively through the TextDocumentContentProvider channel
+    // (`provider.fireChange`), which never cycles back into `readFile`.
 
     /**
      * Map a translated-markdown URI to the corresponding real file URI.
@@ -93,9 +105,21 @@ export class TranslatedMarkdownFileSystemProvider implements vscode.FileSystemPr
                 // webview re-reads via FileSystemProvider but needs a
                 // subsequent change event to pick up the
                 // TextDocumentContentProvider's content.
-                if (this.fireChangeCallback) {
-                    const callback = this.fireChangeCallback;
-                    setTimeout(() => callback(uri), 300);
+                // Coalesce (C1): only one pending timer per URI, however
+                // often `readFile` is called while it is outstanding.
+                if (this.fireChangeCallback && !this.disposed) {
+                    const uriKey = uri.toString();
+                    if (!this.pendingRefreshTimers.has(uriKey)) {
+                        const callback = this.fireChangeCallback;
+                        const timer = setTimeout(() => {
+                            this.pendingRefreshTimers.delete(uriKey);
+                            if (this.disposed) {
+                                return;
+                            }
+                            callback(uri);
+                        }, 300);
+                        this.pendingRefreshTimers.set(uriKey, timer);
+                    }
                 }
                 return new TextEncoder().encode(content);
             }
@@ -131,6 +155,11 @@ export class TranslatedMarkdownFileSystemProvider implements vscode.FileSystemPr
     }
 
     dispose(): void {
+        this.disposed = true;
+        for (const timer of this.pendingRefreshTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.pendingRefreshTimers.clear();
         this.onDidChangeFileEmitter.dispose();
     }
 }

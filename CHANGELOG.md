@@ -4,14 +4,16 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 ### Add
- * 独立Pannel
-   * 翻译历史
-   * 多翻译源对比
-   * i18n
-   * 翻译详情
-     * 核心单词
-     * 例句
-   * 生词本
+* 新增 macOS 快捷指令翻译源 `Shortcuts`（英语 → 中文（简体/繁体））（macOS 12.3.1+），基于 `Bob.Translate.v2` 快捷指令调用 Apple 翻译。注：由于仅支持英语 → 中文（简体/繁体），`mutualTranslate` 自动互译切换会被自动跳过。
+* 独立Pannel
+  * 翻译历史
+  * 多翻译源对比
+  * i18n
+  * 翻译详情
+    * 核心单词
+    * 例句
+  * 生词本
+* Markdown 翻译预览与文档浏览模式新增可视区域懒加载（大文件优化）：仅翻译当前可见区域及缓冲行，滚动时按需翻译后续段落，并自动取消已滚出视口的排队翻译任务。相关配置：`commentTranslate.markdownPreview.lazyEnabled`、`commentTranslate.markdownPreview.overscanLines`（默认 30）、`commentTranslate.browse.overscanLines`（默认 20）。
 ### Change
 * i18n 支持更多语言。 代码内支持
 

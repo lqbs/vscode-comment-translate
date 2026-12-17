@@ -15,7 +15,7 @@ export abstract class BaseTranslate implements ITranslate {
         return '';
     }
 
-    isSupported() {
+    isSupported(_src: string): boolean {
         return true;
     }
 

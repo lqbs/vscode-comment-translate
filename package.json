@@ -823,6 +823,28 @@
                         "default": true,
                         "description": "%commentTranslate.configuration.markdownScopeFallback%"
                     },
+                    "commentTranslate.browse.overscanLines": {
+                        "type": "number",
+                        "default": 20,
+                        "minimum": 0,
+                        "maximum": 200,
+                        "order": 26,
+                        "description": "%commentTranslate.configuration.browse.overscanLines%"
+                    },
+                    "commentTranslate.markdownPreview.lazyEnabled": {
+                        "type": "boolean",
+                        "default": true,
+                        "order": 26,
+                        "description": "%commentTranslate.configuration.markdownPreview.lazyEnabled%"
+                    },
+                    "commentTranslate.markdownPreview.overscanLines": {
+                        "type": "number",
+                        "default": 30,
+                        "minimum": 0,
+                        "maximum": 300,
+                        "order": 26,
+                        "description": "%commentTranslate.configuration.markdownPreview.overscanLines%"
+                    },
                     "commentTranslate.source": {
                         "type": "string",
                         "default": "Google",
@@ -901,6 +923,47 @@
                     "commentTranslate.googleTranslate.mirror": {
                         "type": "string",
                         "markdownDescription": "Determine the requested server mirror address,more read [mirror docs](https://hcfy.app/blog/2022/09/28/ggg#%E6%96%B9%E6%A1%88-c%E4%BD%BF%E7%94%A8%E9%95%9C%E5%83%8F%E5%9C%B0%E5%9D%80%E6%9C%80%E7%AE%80%E5%8D%95)."
+                    }
+                }
+            },
+            {
+                "title": "Shortcuts Translate Configuration",
+                "type": "Object",
+                "order": 13,
+                "properties": {
+                    "commentTranslate.shortcutsTranslate.shortcutName": {
+                        "type": "string",
+                        "default": "Bob.Translate.v2",
+                        "markdownDescription": "%commentTranslate.configuration.shortcutsTranslate.shortcutName%"
+                    },
+                    "commentTranslate.shortcutsTranslate.runner": {
+                        "type": "string",
+                        "default": "auto",
+                        "enum": [
+                            "auto",
+                            "applescript",
+                            "cli"
+                        ],
+                        "enumDescriptions": [
+                            "%commentTranslate.configuration.shortcutsTranslate.runner.auto%",
+                            "%commentTranslate.configuration.shortcutsTranslate.runner.applescript%",
+                            "%commentTranslate.configuration.shortcutsTranslate.runner.cli%"
+                        ],
+                        "description": "%commentTranslate.configuration.shortcutsTranslate.runner%"
+                    },
+                    "commentTranslate.shortcutsTranslate.timeout": {
+                        "type": "number",
+                        "default": 30000,
+                        "minimum": 1000,
+                        "maximum": 120000,
+                        "description": "%commentTranslate.configuration.shortcutsTranslate.timeout%"
+                    },
+                    "commentTranslate.shortcutsTranslate.cooldown": {
+                        "type": "number",
+                        "default": 0,
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "%commentTranslate.configuration.shortcutsTranslate.cooldown%"
                     }
                 }
             }

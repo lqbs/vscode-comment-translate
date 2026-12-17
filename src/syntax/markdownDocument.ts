@@ -155,7 +155,7 @@ function makeNonTranslatable(lineIndex: number, raw: string): LineMeta {
  * extract `text` tokens for translation. Code spans, inline math, images,
  * HTML tags etc. are left untouched.
  */
-interface InlineSegment {
+export interface InlineSegment {
     /** The raw text as it appears in the source */
     raw: string;
     /** Whether this segment should be translated */
@@ -344,24 +344,24 @@ function reconstructInlineContent(
  * Parse a table row. Each cell is independently analyzed for translatable text.
  * The translatable texts from all cells are joined with \n for batch translation.
  */
-function parseTableRow(raw: string, lineIndex: number): LineMeta & { cellSegments: { segments: InlineSegment[]; originalContent: string }[] } {
+function parseTableRow(raw: string, lineIndex: number): LineMeta & { cellSegments: InlineSegment[][] } {
     const trimmed = raw.trim();
     const cells = trimmed.split('|').slice(1, -1);
 
-    const cellSegments: { segments: InlineSegment[]; originalContent: string }[] = [];
+    const cellSegments: InlineSegment[][] = [];
     const translatableTexts: string[] = [];
     let hasAnyTranslatable = false;
 
     for (const cell of cells) {
         const cellContent = cell.trim();
         if (!cellContent) {
-            cellSegments.push({ segments: [], originalContent: cellContent });
+            cellSegments.push([]);
             translatableTexts.push('');
             continue;
         }
 
         const { textToTranslate, segments, hasTranslatable } = extractInlineTranslatableText(cellContent);
-        cellSegments.push({ segments, originalContent: cellContent });
+        cellSegments.push(segments);
 
         if (hasTranslatable) {
             hasAnyTranslatable = true;
@@ -395,7 +395,7 @@ function parseTableRow(raw: string, lineIndex: number): LineMeta & { cellSegment
 function reconstructTableRow(
     raw: string,
     translatedText: string,
-    cellSegments: { segments: InlineSegment[]; originalContent: string }[]
+    cellSegments: InlineSegment[][]
 ): string {
     const translatedCells = translatedText.split('\n');
     const trimmed = raw.trim();
@@ -404,13 +404,13 @@ function reconstructTableRow(
     const reconstructedCells = originalCells.map((originalCell, cellIndex) => {
         const cellContent = originalCell.trim();
         const translatedCellText = cellIndex < translatedCells.length ? translatedCells[cellIndex] : '';
-        const cellInfo = cellIndex < cellSegments.length ? cellSegments[cellIndex] : null;
+        const cellInfoSegments = cellIndex < cellSegments.length ? cellSegments[cellIndex] : null;
 
-        if (!cellContent || !translatedCellText.trim() || !cellInfo) {
+        if (!cellContent || !translatedCellText.trim() || !cellInfoSegments) {
             return originalCell;
         }
 
-        const hasTranslatable = cellInfo.segments.some(seg => seg.translatable);
+        const hasTranslatable = cellInfoSegments.some(seg => seg.translatable);
         if (!hasTranslatable) {
             return originalCell;
         }
@@ -422,8 +422,8 @@ function reconstructTableRow(
         // Reconstruct cell content by replacing translatable segments
         const translatedParts = translatedCellText.split('\n');
         const reconstructedContent = reconstructInlineContent(
-            cellInfo.originalContent,
-            cellInfo.segments,
+            cellContent,
+            cellInfoSegments,
             translatedParts
         );
 
@@ -437,21 +437,36 @@ function reconstructTableRow(
 // ── Line-level parsing ───────────────────────────────────────────────────
 
 // Store table cell segments alongside LineMeta for reconstruction
-const tableRowCellSegments = new Map<number, { segments: InlineSegment[]; originalContent: string }[]>();
+const tableRowCellSegments = new Map<number, InlineSegment[][]>();
 // Store inline segments for regular lines
 const lineInlineSegments = new Map<number, InlineSegment[]>();
 
 /**
+ * Self-contained parse result for a single markdown document.
+ *
+ * Keeping the segment maps alongside `lineMetas` allows multiple documents
+ * (or a retained document across scroll events) to be parsed independently
+ * without clobbering each other's reconstruction data.
+ */
+export interface ParsedMarkdownDocument {
+    lineMetas: LineMeta[];
+    tableRowCellSegments: Map<number, InlineSegment[][]>;
+    lineInlineSegments: Map<number, InlineSegment[]>;
+}
+
+/**
  * Parse a full markdown document into per-line metadata describing which
  * lines are translatable and how to reconstruct them after translation.
+ *
+ * Populates fresh local segment maps and never mutates the legacy
+ * module-global maps or any other document's parsed maps.
  */
-export function parseMarkdownLines(source: string): LineMeta[] {
+export function parseMarkdownDocument(source: string): ParsedMarkdownDocument {
     const lines = source.split('\n');
     const result: LineMeta[] = [];
 
-    // Clear caches
-    tableRowCellSegments.clear();
-    lineInlineSegments.clear();
+    const localTableRowCellSegments = new Map<number, InlineSegment[][]>();
+    const localLineInlineSegments = new Map<number, InlineSegment[]>();
 
     let inFencedCode = false;
     let fenceMarker = '';
@@ -554,7 +569,7 @@ export function parseMarkdownLines(source: string): LineMeta[] {
         // ── Table data rows ──
         if (isTableRow(raw)) {
             const tableResult = parseTableRow(raw, i);
-            tableRowCellSegments.set(i, tableResult.cellSegments);
+            localTableRowCellSegments.set(i, tableResult.cellSegments);
             result.push({
                 lineIndex: tableResult.lineIndex,
                 translatable: tableResult.translatable,
@@ -615,7 +630,7 @@ export function parseMarkdownLines(source: string): LineMeta[] {
         }
 
         // Store segments for reconstruction
-        lineInlineSegments.set(i, segments);
+        localLineInlineSegments.set(i, segments);
 
         const finalPrefix = boldLetter !== null ? prefix + '\x00BOLD_INITIAL\x00' : prefix;
 
@@ -629,7 +644,36 @@ export function parseMarkdownLines(source: string): LineMeta[] {
         });
     }
 
-    return result;
+    return {
+        lineMetas: result,
+        tableRowCellSegments: localTableRowCellSegments,
+        lineInlineSegments: localLineInlineSegments,
+    };
+}
+
+/**
+ * Parse a full markdown document into per-line metadata describing which
+ * lines are translatable and how to reconstruct them after translation.
+ *
+ * Backward-compatible wrapper around {@link parseMarkdownDocument}: it also
+ * copies the segment maps into the legacy module-global maps so existing
+ * callers (`reconstructDocument`, `buildProgressiveSnapshot`,
+ * `translateMarkdownDocument`, `translateMarkdownDocumentProgressive`)
+ * keep identical behaviour.
+ */
+export function parseMarkdownLines(source: string): LineMeta[] {
+    const parsed = parseMarkdownDocument(source);
+
+    tableRowCellSegments.clear();
+    lineInlineSegments.clear();
+    for (const [lineIndex, cellSegments] of parsed.tableRowCellSegments) {
+        tableRowCellSegments.set(lineIndex, cellSegments);
+    }
+    for (const [lineIndex, segments] of parsed.lineInlineSegments) {
+        lineInlineSegments.set(lineIndex, segments);
+    }
+
+    return parsed.lineMetas;
 }
 
 /**
@@ -826,14 +870,20 @@ export function buildLoadingSnapshot(source: string): string {
 }
 
 /**
- * Build a document snapshot for progressive translation.
+ * Shared rendering helper for progressive snapshots.
  *
  * Lines whose translation is already available use the translated text;
- * lines still pending show the original source text with a loading indicator.
+ * lines still pending show the original source text, optionally with a
+ * loading indicator. When `loadingIndices` is provided only those pending
+ * entries receive the indicator (viewport lines); otherwise every pending
+ * entry receives it (legacy behaviour).
  */
-function buildProgressiveSnapshot(
-    lineMetas: LineMeta[],
-    translatedTexts: (string | null)[],
+function renderProgressiveSnapshot(
+    lineMetas: readonly LineMeta[],
+    translatedTexts: readonly (string | null)[],
+    tableSegments: Map<number, InlineSegment[][]>,
+    inlineSegments: Map<number, InlineSegment[]>,
+    loadingIndices?: ReadonlySet<number>
 ): string {
     let translatedIndex = 0;
     const outputLines: string[] = [];
@@ -845,12 +895,13 @@ function buildProgressiveSnapshot(
             continue;
         }
 
+        const currentIndex = translatedIndex;
         const translated = translatedTexts[translatedIndex++];
 
-        if (translated !== null) {
+        if (translated !== null && translated !== undefined) {
             // Already translated – reconstruct the line
             if (meta.prefix === '\x00TABLE_ROW\x00') {
-                const cellSegs = tableRowCellSegments.get(meta.lineIndex);
+                const cellSegs = tableSegments.get(meta.lineIndex);
                 if (cellSegs) {
                     outputLines.push(reconstructTableRow(meta.raw, translated, cellSegs));
                 } else {
@@ -863,7 +914,7 @@ function buildProgressiveSnapshot(
                     prefix = prefix.replace('\x00BOLD_INITIAL\x00', '');
                     finalTranslated = restoreBoldInitial(translated, 'x');
                 }
-                const segments = lineInlineSegments.get(meta.lineIndex);
+                const segments = inlineSegments.get(meta.lineIndex);
                 if (segments) {
                     const translatedParts = finalTranslated.split('\n');
                     const isBoldInitial = meta.prefix.includes('\x00BOLD_INITIAL\x00') ||
@@ -889,14 +940,125 @@ function buildProgressiveSnapshot(
                 }
             }
         } else {
-            // Not yet translated – show original with loading indicator
-            outputLines.push(meta.raw + LOADING_INDICATOR);
-            hasLoadingLines = true;
+            // Not yet translated – show original, with loading indicator
+            // only when requested for this entry (or unconditionally in
+            // legacy mode when no loadingIndices set was provided).
+            if (loadingIndices === undefined || loadingIndices.has(currentIndex)) {
+                outputLines.push(meta.raw + LOADING_INDICATOR);
+                hasLoadingLines = true;
+            } else {
+                outputLines.push(meta.raw);
+            }
         }
     }
 
     const body = outputLines.join('\n');
     return hasLoadingLines ? LOADING_STYLE + body : body;
+}
+
+/**
+ * Build a progressive snapshot from a self-contained parsed document.
+ *
+ * Uses only the maps carried by `parsed` (never the module-global maps), so
+ * retained documents render correctly even after other documents are parsed.
+ * When `loadingIndices` is provided, pending lines outside that set render
+ * as plain original text without a spinner; when it is `undefined`, every
+ * pending line receives the loading indicator (legacy behaviour).
+ */
+export function buildParsedProgressiveSnapshot(
+    parsed: ParsedMarkdownDocument,
+    translatedTexts: readonly (string | null)[],
+    loadingIndices?: ReadonlySet<number>
+): string {
+    return renderProgressiveSnapshot(
+        parsed.lineMetas,
+        translatedTexts,
+        parsed.tableRowCellSegments,
+        parsed.lineInlineSegments,
+        loadingIndices
+    );
+}
+
+/**
+ * Build a document snapshot for progressive translation.
+ *
+ * Lines whose translation is already available use the translated text;
+ * lines still pending show the original source text with a loading indicator.
+ */
+function buildProgressiveSnapshot(
+    lineMetas: LineMeta[],
+    translatedTexts: (string | null)[],
+): string {
+    return renderProgressiveSnapshot(
+        lineMetas,
+        translatedTexts,
+        tableRowCellSegments,
+        lineInlineSegments,
+        undefined
+    );
+}
+
+/** A range of document lines (0-based, inclusive). */
+export interface MarkdownLineRange {
+    startLine: number;
+    endLine: number;
+}
+
+/**
+ * Select translatable entry indices whose lines fall inside the given
+ * viewport ranges (expanded by `overscanLines`).
+ *
+ * Only entries that are not yet translated (`null`/`undefined`) are
+ * selected. When `anchorLine` is a finite number the result is sorted by
+ * distance from the anchor (ties broken by translatable index) so lines
+ * closest to the viewport centre translate first; otherwise document
+ * order is preserved.
+ */
+export function selectTranslatableIndicesForRanges(
+    lineMetas: readonly LineMeta[],
+    translatedTexts: readonly (string | null)[],
+    ranges: readonly MarkdownLineRange[],
+    overscanLines?: number,
+    anchorLine?: number
+): number[] {
+    const safeOverscan = overscanLines && overscanLines > 0 ? Math.floor(overscanLines) : 0;
+    const expandedRanges = ranges.map((range) => ({
+        startLine: Math.min(range.startLine, range.endLine) - safeOverscan,
+        endLine: Math.max(range.startLine, range.endLine) + safeOverscan,
+    }));
+
+    const selected: { index: number; lineIndex: number }[] = [];
+    let translatableIdx = 0;
+    for (const meta of lineMetas) {
+        if (!meta.translatable) {
+            continue;
+        }
+        const currentIdx = translatableIdx++;
+        const translated = translatedTexts[currentIdx];
+        if (translated !== null && translated !== undefined) {
+            continue;
+        }
+        const inRange = expandedRanges.some(
+            (range) => meta.lineIndex >= range.startLine && meta.lineIndex <= range.endLine
+        );
+        if (inRange) {
+            selected.push({ index: currentIdx, lineIndex: meta.lineIndex });
+        }
+    }
+
+    if (anchorLine !== undefined && Number.isFinite(anchorLine)) {
+        const anchor = anchorLine;
+        selected.sort((a, b) => {
+            const diffA = Math.abs(a.lineIndex - anchor);
+            const diffB = Math.abs(b.lineIndex - anchor);
+            if (diffA !== diffB) {
+                return diffA - diffB;
+            }
+            return a.index - b.index;
+        });
+    }
+
+    return selected.map((entry) => entry.index);
 }
 
 /**
@@ -1006,6 +1168,191 @@ export async function translateMarkdownDocumentProgressive(
     const finalTexts = translatedTexts as string[];
     const resultsMap = buildResultsMap(translatableTexts, finalTexts);
     return { translated: reconstructDocument(lineMetas, finalTexts), resultsMap };
+}
+
+/** Options for range-aware lazy translation of selected indices. */
+export interface LazyTranslateOptions {
+    batchSize?: number;
+    isCancelled?: () => boolean;
+    isLineWanted?: (lineIndex: number) => boolean;
+    onBatchComplete?: (snapshot: string, completedCount: number, totalTargetCount: number) => void;
+    loadingIndices?: Set<number>;
+}
+
+/**
+ * Translate only the selected translatable entries of a parsed document.
+ *
+ * Entries are first filled instantly from `previousResults` when available,
+ * then translated in batches using the same multi-line join/split alignment
+ * as {@link translateMarkdownDocumentProgressive} so multi-cell table rows
+ * stay aligned. Completed translations are always persisted into
+ * `translatedTexts` (even when cancellation happens mid-await) so paid work
+ * is never discarded. Parts of each batch whose line is no longer wanted
+ * (`isLineWanted`) are skipped and removed from `loadingIndices`.
+ *
+ * @returns Count of entries completed by this call (cache hits included),
+ *          whether the run was cancelled, and a results map built from all
+ *          translated entries merged on top of `previousResults`.
+ */
+export async function translateMarkdownDocumentIndices(
+    parsed: ParsedMarkdownDocument,
+    translatedTexts: (string | null)[],
+    targetIndices: readonly number[],
+    translateFn: (text: string) => Promise<string>,
+    previousResults?: Map<string, string>,
+    options?: LazyTranslateOptions
+): Promise<{ translatedCount: number; cancelled: boolean; resultsMap: Map<string, string> }> {
+    const translatableMetas = parsed.lineMetas.filter(m => m.translatable);
+
+    // Deduplicate (preserving first-seen order) and keep only valid,
+    // not-yet-translated indices.
+    const seen = new Set<number>();
+    const uniqueTargetIndices: number[] = [];
+    for (const idx of targetIndices) {
+        if (seen.has(idx)) {
+            continue;
+        }
+        seen.add(idx);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= translatableMetas.length) {
+            continue;
+        }
+        const existing = translatedTexts[idx];
+        if (existing !== null && existing !== undefined) {
+            continue;
+        }
+        uniqueTargetIndices.push(idx);
+    }
+    const totalTargetCount = uniqueTargetIndices.length;
+    let completedCount = 0;
+    let cancelled = false;
+
+    // Step 1: instant cache reuse from previousResults.
+    let filledFromPrevious = 0;
+    for (const idx of uniqueTargetIndices) {
+        const meta = translatableMetas[idx];
+        const previousTranslation = previousResults?.get(meta.textToTranslate);
+        if (previousTranslation !== undefined && previousTranslation !== '') {
+            translatedTexts[idx] = previousTranslation;
+            options?.loadingIndices?.delete(idx);
+            completedCount++;
+            filledFromPrevious++;
+        }
+    }
+    if (filledFromPrevious > 0 && !options?.isCancelled?.()) {
+        options?.onBatchComplete?.(
+            buildParsedProgressiveSnapshot(parsed, translatedTexts, options?.loadingIndices),
+            completedCount,
+            totalTargetCount
+        );
+    }
+
+    const remainingIndices = uniqueTargetIndices.filter((idx) => {
+        const existing = translatedTexts[idx];
+        return existing === null || existing === undefined;
+    });
+
+    // Step 2: batched translation of the remaining indices.
+    const rawBatchSize = options?.batchSize && options.batchSize > 0 ? Math.floor(options.batchSize) : 5;
+    const batchSize = rawBatchSize > 0 ? rawBatchSize : 5;
+
+    for (let batchOffset = 0; batchOffset < remainingIndices.length; batchOffset += batchSize) {
+        if (options?.isCancelled?.()) {
+            cancelled = true;
+            break;
+        }
+
+        const batchCandidateIndices = remainingIndices.slice(batchOffset, batchOffset + batchSize);
+        const batchIndices: number[] = [];
+        for (const idx of batchCandidateIndices) {
+            if (options?.isLineWanted ? options.isLineWanted(translatableMetas[idx].lineIndex) : true) {
+                batchIndices.push(idx);
+            } else {
+                options?.loadingIndices?.delete(idx);
+            }
+        }
+        if (batchIndices.length === 0) {
+            continue;
+        }
+
+        const batchTexts = batchIndices.map(idx => translatableMetas[idx].textToTranslate);
+        const batchLineCounts = batchTexts.map(text => text.split('\n').length);
+        const batchTotalLines = batchLineCounts.reduce((sum, count) => sum + count, 0);
+
+        const joinedBatch = batchTexts.join('\n');
+        const translatedJoined = await translateFn(joinedBatch);
+        let allTranslatedLines = translatedJoined.split('\n');
+
+        // Trim to match expected line count, but do NOT pad a truncated
+        // response with '' (L6): missing entries must stay `null` so they
+        // remain retryable on the next scroll/refresh instead of being
+        // baked in as empty translations in `translatedTexts`/`resultsMap`.
+        if (allTranslatedLines.length > batchTotalLines) {
+            allTranslatedLines = allTranslatedLines.slice(0, batchTotalLines);
+        }
+        const returnedLineCount = allTranslatedLines.length;
+
+        // Persist completed translations even if cancellation happened
+        // while awaiting, so paid work is never thrown away. Only entries
+        // whose lines were actually returned (and are non-empty) count as
+        // completed; truncated/missing entries stay `null`.
+        let offset = 0;
+        for (let j = 0; j < batchIndices.length; j++) {
+            const entryIndex = batchIndices[j];
+            const count = batchLineCounts[j];
+            const chunkEnd = offset + count;
+            if (chunkEnd > returnedLineCount) {
+                // Truncated response: leave this (and any later) entry
+                // untouched (`null`) for a later retry.
+                translatedTexts[entryIndex] = null;
+                options?.loadingIndices?.delete(entryIndex);
+                offset = chunkEnd;
+                continue;
+            }
+            const chunk = allTranslatedLines.slice(offset, offset + count);
+            const translatedEntry = chunk.join('\n');
+            if (translatedEntry === '') {
+                translatedTexts[entryIndex] = null;
+                options?.loadingIndices?.delete(entryIndex);
+                offset = chunkEnd;
+                continue;
+            }
+            translatedTexts[entryIndex] = translatedEntry;
+            offset = chunkEnd;
+            completedCount++;
+            options?.loadingIndices?.delete(entryIndex);
+        }
+
+        if (options?.isCancelled?.()) {
+            cancelled = true;
+            break;
+        }
+
+        options?.onBatchComplete?.(
+            buildParsedProgressiveSnapshot(parsed, translatedTexts, options?.loadingIndices),
+            completedCount,
+            totalTargetCount
+        );
+    }
+
+    // Build results map from all translated entries, merged on top of
+    // any previous results.
+    const resultsMap = new Map<string, string>();
+    if (previousResults) {
+        for (const [sourceText, translatedText] of previousResults) {
+            if (translatedText !== '') {
+                resultsMap.set(sourceText, translatedText);
+            }
+        }
+    }
+    for (let i = 0; i < translatableMetas.length; i++) {
+        const translated = translatedTexts[i];
+        // Never bake empty/missing translations into the results map (L6).
+        if (translated !== null && translated !== undefined && translated !== '') {
+            resultsMap.set(translatableMetas[i].textToTranslate, translated);
+        }
+    }
+
+    return { translatedCount: completedCount, cancelled, resultsMap };
 }
 
 /**
